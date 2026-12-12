@@ -93,3 +93,37 @@ def test_unsaved_image_rejected(setup, tmp_path):
     rec.id = None
     with pytest.raises(ValueError):
         E.export_items([E.ExportItem(rec, [], [], disp)], E.ExportOptions(), cfg["export"], tmp_path)
+
+
+def test_content_flags_and_summary_switch(setup, tmp_path):
+    cfg, db, rec, item, disp = setup
+    out = tmp_path / "flags"
+    opts = E.ExportOptions(overlay=False, matrix=False, sidecar=False, summary=False, extras=False)
+    files = E.export_items([item], opts, cfg["export"], out)
+    assert [p.name for p in files] == [f"{rec.id}_My_image_1_rois.csv"]
+    with pytest.raises(ValueError, match="Nothing selected"):
+        E.export_items([item], E.ExportOptions(overlay=False, matrix=False, sidecar=False, summary=False,
+                                               extras=False, rois_csv=False), cfg["export"], tmp_path / "none")
+
+
+def test_collect_items_current_marks_vs_stored(setup):
+    cfg, db, rec, item, disp = setup
+    live = [Roi(Rect(0, 0, 2, 2), "keep", "#000000"), Roi(Rect(5, 5, 2, 2), "skip", "#000000")]
+    live[1].export = False
+    got = E.collect_items(db, [rec.id], lambda t: disp, True, current=(rec.id, live))
+    assert [r.name for r in got[0].rois] == ["keep"]
+    got = E.collect_items(db, [rec.id], lambda t: disp, False, current=(rec.id, live))
+    assert [r.name for r in got[0].rois] == ["keep", "skip"]
+    got = E.collect_items(db, [rec.id], lambda t: disp, True)                # stored ROIs
+    assert [r.name for r in got[0].rois] == ["box", "tri"] and got[0].attachments[0]["filename"] == "photo.png"
+
+
+def test_export_zip_equals_directory_export(setup, tmp_path):
+    import zipfile
+    cfg, db, rec, item, disp = setup
+    opts = E.ExportOptions(pixels=True)
+    files = E.export_items([item], opts, cfg["export"], tmp_path / "dir")
+    zpath, n = E.export_zip([item], opts, cfg["export"], tmp_path / "z" / "e.zip")
+    with zipfile.ZipFile(zpath) as z:
+        assert sorted(z.namelist()) == sorted(p.name for p in files) and n == len(files)
+        assert z.read(f"{rec.id}_My_image_1_matrix.csv") == (tmp_path / "dir" / f"{rec.id}_My_image_1_matrix.csv").read_bytes()

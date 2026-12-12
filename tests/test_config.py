@@ -44,3 +44,16 @@ def test_missing_section_and_bad_type_and_bad_value():
 def test_missing_file(tmp_path):
     with pytest.raises(ConfigError):
         load_config(tmp_path / "nope.yaml")
+
+
+def test_v110_keys_required_and_ports_validated():
+    for section, key in (("app", "user_settings_path"), ("database", "backup_dir"),
+                         ("email", "max_attachment_mb"), ("help", "guide_path")):
+        d = _base()
+        del d[section][key]
+        with pytest.raises(ConfigError, match=f"{section}.{key}"):
+            Config(d, ".")
+    d = _base()
+    d["email"]["default_ports"] = {"none": 25}
+    with pytest.raises(ConfigError, match="default_ports"):
+        Config(d, ".")

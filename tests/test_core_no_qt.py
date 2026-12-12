@@ -6,7 +6,7 @@ import pytest
 
 from conftest import ROOT
 
-CORE = ["frame", "roi", "palette", "db", "importers", "exporters", "config", "version"]
+CORE = ["frame", "roi", "palette", "db", "importers", "exporters", "config", "version", "settings", "mailer"]
 
 
 @pytest.mark.parametrize("module", CORE)

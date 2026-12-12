@@ -2,9 +2,11 @@
 
 Schema version lives in PRAGMA user_version; MIGRATIONS[i] upgrades version i to i+1.
 Temperatures are stored as float32 C-order bytes and validated on read.
+Also: verified online backup, restore, read-only inspection of database files, key/value meta table.
 """
 
 import json
+import os
 import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -63,7 +65,15 @@ MIGRATIONS = [
     );
     CREATE INDEX idx_attachments_image ON attachments(image_id);
     """,
+    # v2: key/value table (last backup time, ...)
+    """
+    CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    """,
 ]
+TABLES = ("images", "rois", "attachments")      # tables that carry user data (compared by backups)
+STAMP_FORMAT = "%Y%m%d-%H%M%S"                  # timestamp in generated file names
+PART_SUFFIX = ".part"                           # backups are written under this name, then renamed
+META_LAST_BACKUP = "last_backup"
 
 
 class DatabaseError(RuntimeError):
@@ -72,6 +82,57 @@ class DatabaseError(RuntimeError):
 
 def now_iso():
     return datetime.now().isoformat(timespec="seconds")
+
+
+def stamp():
+    return datetime.now().strftime(STAMP_FORMAT)
+
+
+def app_schema_version():
+    """Newest schema version this application can read and write."""
+    return len(MIGRATIONS)
+
+
+@dataclass
+class FileInfo:
+    """Read-only facts about a database file (see inspect_file)."""
+    path: Path
+    schema_version: int
+    integrity: list         # rows of PRAGMA integrity_check (["ok"] when healthy)
+    counts: dict            # TABLES -> row count, None when the M256 tables are missing
+
+
+def inspect_file(path):
+    """Open a database file read-only and report schema version, integrity and row counts."""
+    path = Path(path)
+    if not path.is_file():
+        raise DatabaseError(f"File not found: {path}")
+    try:
+        con = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+        try:
+            integrity = [r[0] for r in con.execute("PRAGMA integrity_check")]
+            version = con.execute("PRAGMA user_version").fetchone()[0]
+            names = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            counts = ({t: con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in TABLES}
+                      if set(TABLES) <= names else None)
+        finally:
+            con.close()
+    except sqlite3.DatabaseError as exc:
+        raise DatabaseError(f"{path} is not a readable SQLite database: {exc}") from exc
+    return FileInfo(path, version, integrity, counts)
+
+
+def validate_file(path):
+    """Check that `path` is a healthy M256 database this application can open/restore; returns FileInfo."""
+    info = inspect_file(path)
+    if info.integrity != ["ok"]:
+        raise DatabaseError(f"{path} failed the integrity check: {'; '.join(info.integrity[:3])}")
+    if info.counts is None:
+        raise DatabaseError(f"{path} is a SQLite file but not an M256 Thermal Studio database")
+    if info.schema_version > app_schema_version():
+        raise DatabaseError(f"{path} has schema v{info.schema_version}, newer than this application "
+                            f"(supports up to v{app_schema_version()}); update the application")
+    return info
 
 
 @dataclass
@@ -122,9 +183,16 @@ class Database:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.con = sqlite3.connect(self.path, isolation_level=None)  # explicit transactions
-        self.con.execute("PRAGMA foreign_keys = ON")
-        self.con.row_factory = sqlite3.Row
-        self._migrate()
+        try:
+            self.con.execute("PRAGMA foreign_keys = ON")
+            self.con.row_factory = sqlite3.Row
+            self._migrate()
+        except sqlite3.DatabaseError as exc:
+            self.con.close()
+            raise DatabaseError(f"{self.path} is not a usable SQLite database: {exc}") from exc
+        except BaseException:
+            self.con.close()        # release the file (Windows keeps it locked otherwise)
+            raise
 
     def close(self):
         self.con.close()
@@ -140,12 +208,99 @@ class Database:
         self.con.execute("COMMIT")
 
     def _migrate(self):
-        version = self.con.execute("PRAGMA user_version").fetchone()[0]
-        if version > len(MIGRATIONS):
+        """Upgrade an older schema: backup first, then all steps in ONE transaction (all or nothing)."""
+        version, target = self.schema_version(), app_schema_version()
+        if version > target:
             raise DatabaseError(f"Database schema v{version} is newer than this application "
-                                f"(supports up to v{len(MIGRATIONS)})")
-        for v in range(version, len(MIGRATIONS)):
-            self.con.executescript("BEGIN;" + MIGRATIONS[v] + f"PRAGMA user_version = {v + 1};COMMIT;")
+                                f"(supports up to v{target})")
+        if version == target:
+            return
+        if version > 0:     # v0 = brand new file, nothing to lose
+            self.backup(self.path.with_name(f"{self.path.stem}.pre_v{version}_{stamp()}.sqlite"),
+                        record=False)
+        script = "BEGIN;" + "".join(MIGRATIONS[v] + f"PRAGMA user_version = {v + 1};"
+                                    for v in range(version, target)) + "COMMIT;"
+        try:
+            self.con.executescript(script)
+        except sqlite3.Error as exc:
+            if self.con.in_transaction:
+                self.con.execute("ROLLBACK")
+            raise DatabaseError(f"Migration v{version} -> v{target} failed, database left unchanged: "
+                                f"{exc}") from exc
+
+    # --- backup / restore / info ---
+    def counts(self):
+        return {t: self.con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in TABLES}
+
+    def get_meta(self, key):
+        row = self.con.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        return None if row is None else row["value"]
+
+    def set_meta(self, key, value):
+        with self.transaction():
+            self.con.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (key, value))
+
+    def backup(self, target, record=True):
+        """Consistent copy via the SQLite online backup API, verified before it gets its final name.
+
+        Verification (failure = DatabaseError, nothing is left at `target`): integrity_check is ok and
+        the image/ROI/attachment counts equal the source. `record` stores the time in the meta table.
+        """
+        target = Path(target)
+        if target.resolve() == self.path.resolve():
+            raise DatabaseError("The backup target must differ from the open database file")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        part = target.with_name(target.name + PART_SUFFIX)
+        part.unlink(missing_ok=True)
+        try:
+            dst = sqlite3.connect(part)
+            try:
+                self.con.backup(dst)
+            finally:
+                dst.close()
+            info = inspect_file(part)
+            if info.integrity != ["ok"] or info.counts != self.counts() \
+                    or info.schema_version != self.schema_version():
+                raise DatabaseError(f"Backup verification failed for {target}: integrity={info.integrity[:3]}, "
+                                    f"counts={info.counts} (source {self.counts()})")
+            os.replace(part, target)
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"Backup to {target} failed: {exc}") from exc
+        finally:
+            part.unlink(missing_ok=True)
+        if record:
+            self.set_meta(META_LAST_BACKUP, now_iso())
+        return info
+
+    def restore_from(self, backup_path, safety_path):
+        """Replace the content of this database by a validated backup; returns the backup's FileInfo.
+
+        The current content is saved to `safety_path` first (a failing safety copy aborts the restore).
+        """
+        info = validate_file(backup_path)
+        if Path(backup_path).resolve() == self.path.resolve():
+            raise DatabaseError("Cannot restore the open database from itself")
+        self.backup(safety_path)
+        src = sqlite3.connect(f"{Path(backup_path).resolve().as_uri()}?mode=ro", uri=True)
+        try:
+            src.backup(self.con)
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"Restore from {backup_path} failed (current database kept, safety copy "
+                                f"at {safety_path}): {exc}") from exc
+        finally:
+            src.close()
+        if self.counts() != info.counts:
+            raise DatabaseError(f"Restore verification failed: counts {self.counts()} != {info.counts}; "
+                                f"safety copy at {safety_path}")
+        self._migrate()
+        return info
+
+    def info(self):
+        """Facts shown in the database info dialog."""
+        return {"path": self.path, "size_bytes": self.path.stat().st_size,
+                "schema_version": self.schema_version(), "app_schema_version": app_schema_version(),
+                "counts": self.counts(), "sqlite_version": sqlite3.sqlite_version,
+                "last_backup": self.get_meta(META_LAST_BACKUP)}
 
     def schema_version(self):
         return self.con.execute("PRAGMA user_version").fetchone()[0]

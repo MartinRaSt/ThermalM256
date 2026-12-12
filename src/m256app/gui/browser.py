@@ -39,6 +39,12 @@ class ImageBrowser(QWidget):
         self.list.itemSelectionChanged.connect(self._on_selection)
         self.list.customContextMenuRequested.connect(self._menu)
 
+    def set_db(self, db):
+        """Switch to another database (thumbnail cache is keyed by ids, so it must be dropped)."""
+        self.db = db
+        self._thumbs.clear()
+        self.refresh()
+
     def _icon(self, image_id):
         if image_id not in self._thumbs:
             t = self.db.get_temps(image_id)

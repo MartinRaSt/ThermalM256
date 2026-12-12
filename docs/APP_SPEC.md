@@ -1,4 +1,4 @@
-# M256 Thermal Studio - application specification (v1.0.0)
+# M256 Thermal Studio - application specification (v1.0.0, extended by the v1.1.0 addendum at the end)
 
 Production desktop application (Windows first, Linux compatible) for scientific work with
 AMPBANK M256 thermograms: camera capture, database, import, ROI analysis, export.
@@ -109,3 +109,55 @@ Into a chosen directory, per image `<id>_<safe_name>` prefix:
   polygon programmatically, move it, stats update, export, About dialog opens).
 - Reference test: `data/samples/M256_raw_dump_20260512-225235.bin` parses to its CSV within 0.006 C.
   (The 224926 CSV was written by an old parser, start row 192 - do not use it as reference.)
+
+## Addendum v1.1.0 (author, 2026-12-12)
+
+### Database management (menu Database)
+- **Backup**: File dialog for target; uses the SQLite online backup API (`sqlite3.Connection.backup`),
+  consistent even while the app is open; default name `m256_backup_<YYYYmmdd-HHMMSS>.sqlite` in
+  `database.backup_dir` (config). After writing, the backup is verified (`PRAGMA integrity_check` = ok,
+  same image/ROI/attachment counts as the source) - failure is an error, not a warning.
+- **Restore**: choose a backup file; validate it first (is SQLite, integrity ok, has our tables,
+  schema version <= app schema version); confirmation dialog shows counts in the current DB and in the
+  backup; before replacing, the current DB is automatically backed up (safety copy); restore via the
+  backup API into the current path; then migrate if older and reload the GUI.
+- **Open / New database**: switch the working DB file at runtime (unsaved changes are saved or the
+  user is asked first; nothing is lost). New = empty DB with current schema. The last used DB path is
+  remembered in a small user settings file `results/user_settings.json` (path from config) and has
+  priority over `app.db_path`; File menu shows a list of recent databases (count from config).
+- **Schema migration without data loss**: on opening a DB with an older `user_version`, make an
+  automatic backup `<db>.pre_v<old>_<stamp>.sqlite` first, then run migrations step by step
+  (v1->v2->...) each in one transaction; on any error roll back and keep the original untouched.
+  A DB with a newer schema than the app is refused (fail loud, clear message). Test with a v1 DB fixture.
+- **Database info** dialog: path, file size, schema version, counts (images, ROIs, attachments),
+  SQLite version, last backup time (stored in a `meta` key/value table - this is the v2 migration).
+
+### About and help
+- About: app name and version, **DB schema version supported by the app and of the open DB**,
+  **full path of the open DB**, Python/Qt/OpenCV/NumPy/SQLite versions, credits, license. Button
+  "Copy to clipboard" (for bug reports).
+- Help -> User guide (F1): in-app window rendering `docs/USER_GUIDE.md` (QTextBrowser.setMarkdown);
+  the guide must be updated to cover all features incl. v1.1.0. Help -> Keyboard shortcuts.
+
+### Temperature table export and sending (menu File -> Export / Send)
+- Scope: **current image**, **images selected in the browser**, or **all images in the DB**.
+- Content checkboxes: full temperature matrix CSV per image, ROI statistics CSV (all ROIs or only
+  ROIs marked for export), per-ROI pixel CSV, PNG in displayed palette, JSON sidecar, summary
+  `rois_all.csv`. Reuse exporters.py; no duplicated export logic.
+- Destination:
+  1. **Save to disk** (directory, or a single ZIP file).
+  2. **E-mail via Simple MAPI** (Windows): opens the default mail client compose window with the
+     ZIP attached (ctypes `MAPISendMail` from `mapi32.dll`, flags MAPI_DIALOG | MAPI_LOGON_UI);
+     clear error if no MAPI client is installed; disabled on non-Windows.
+  3. **E-mail via SMTP**: dialog with To (multiple, comma separated, validated), Subject, Body
+     (prefilled with a summary: image names, ROI count, app version); SMTP settings host, port,
+     security (none / STARTTLS / SSL), username, sender address - stored in user settings;
+     **password is never stored** (asked each time). Attachment = ZIP. Size limit from config
+     (`email.max_attachment_mb`), exceeding it is an error with an advice to save to disk.
+     Sending runs in a worker thread with progress/busy indicator; errors shown in a dialog.
+- Email core logic (building the message, zipping, MAPI structures) in a Qt-free module `mailer.py`;
+  tests: message building, ZIP content, SMTP send to a local test server (stdlib only, e.g. a
+  minimal socket-based SMTP stub in the test), MAPI wrapper tested with a mocked DLL call.
+
+### Version
+- App version 1.1.0, DB schema version 2.

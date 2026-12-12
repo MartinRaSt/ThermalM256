@@ -3,6 +3,7 @@
 import csv
 import json
 import re
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -12,6 +13,7 @@ import numpy as np
 from . import palette
 from .db import META_FIELDS
 from .importers import SIDECAR_SCHEMA
+from .mailer import zip_directory
 from .roi import STAT_KEYS, full_stats, roi_stats
 from .version import APP_NAME, __version__
 
@@ -51,6 +53,12 @@ class ExportOptions:
     clean: bool = False         # additionally write _view_clean.png without overlay
     colorbar: bool = True       # add a colorbar to the PNGs
     pixels: bool = False        # write per-ROI pixel CSVs
+    matrix: bool = True         # full temperature matrix CSV per image
+    rois_csv: bool = True       # ROI statistics CSV per image
+    sidecar: bool = True        # JSON sidecar per image (enables re-import)
+    summary: bool = True        # rois_all.csv over all exported images
+    extras: bool = True         # raw .bin frames and attachments
+    only_marked: bool = True    # ROIs unticked in the ROI table (current image) are left out
 
 
 @dataclass
@@ -162,7 +170,8 @@ def export_item(item, options, cfg, out_dir):
         written.append(p)
         return p
 
-    np.savetxt(path("_matrix.csv"), rec.temps, delimiter=",", fmt=cfg["matrix_float_format"])
+    if options.matrix:
+        np.savetxt(path("_matrix.csv"), rec.temps, delimiter=",", fmt=cfg["matrix_float_format"])
     if options.overlay:
         cv2.imwrite(str(path("_view.png")), render_view(rec.temps, display, item.rois, True,
                                                         options.colorbar, cfg))
@@ -170,7 +179,8 @@ def export_item(item, options, cfg, out_dir):
         cv2.imwrite(str(path("_view_clean.png")), render_view(rec.temps, display, [], False,
                                                               options.colorbar, cfg))
     rows = roi_rows(rec, item.rois)
-    write_rows_csv(path("_rois.csv"), rows, cfg["csv_float_format"])
+    if options.rois_csv:
+        write_rows_csv(path("_rois.csv"), rows, cfg["csv_float_format"])
     if options.pixels:
         used = set()
         for roi in item.rois:
@@ -184,13 +194,32 @@ def export_item(item, options, cfg, out_dir):
                 wr.writerow(("x", "y", "temperature_c"))
                 for x, y in zip(xs, ys):
                     wr.writerow((int(x), int(y), cfg["matrix_float_format"] % rec.temps[y, x]))
-    path(".json").write_text(json.dumps(sidecar_dict(rec, item.rois, display), indent=2),
-                             encoding="utf-8")
-    if rec.raw is not None:
-        path(".bin").write_bytes(rec.raw)
-    for att in item.attachments:
-        path(f"_attachment_{safe_name(att['filename'])}").write_bytes(att["data"])
+    if options.sidecar:
+        path(".json").write_text(json.dumps(sidecar_dict(rec, item.rois, display), indent=2),
+                                 encoding="utf-8")
+    if options.extras:
+        if rec.raw is not None:
+            path(".bin").write_bytes(rec.raw)
+        for att in item.attachments:
+            path(f"_attachment_{safe_name(att['filename'])}").write_bytes(att["data"])
     return written, rows
+
+
+def collect_items(db, ids, display_for, only_marked, current=None):
+    """ExportItems for stored image `ids`.
+
+    display_for(temps) -> Display. `current` = (image_id, rois) of the image being edited: its in-memory
+    ROI list is used (filtered by their export flag when `only_marked`); other images use their stored ROIs.
+    """
+    items = []
+    for iid in ids:
+        rec = db.get_image(iid)
+        if current is not None and current[0] == iid:
+            rois = [r for r in current[1] if r.export or not only_marked]
+        else:
+            rois = db.list_rois(iid)
+        items.append(ExportItem(rec, rois, db.list_attachments(iid), display_for(rec.temps)))
+    return items
 
 
 def export_items(items, options, cfg, out_dir):
@@ -202,6 +231,18 @@ def export_items(items, options, cfg, out_dir):
         files, rows = export_item(item, options, cfg, out_dir)
         written += files
         all_rows += rows
-    summary = out_dir / "rois_all.csv"
-    write_rows_csv(summary, all_rows, cfg["csv_float_format"])
-    return written + [summary]
+    if options.summary:
+        summary = out_dir / "rois_all.csv"
+        write_rows_csv(summary, all_rows, cfg["csv_float_format"])
+        written.append(summary)
+    if not written:
+        raise ValueError("Nothing selected for export: choose at least one image and one content option")
+    return written
+
+
+def export_zip(items, options, cfg, zip_path):
+    """Same content as export_items, packed into one ZIP file (staged in a temporary directory)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        files = export_items(items, options, cfg, tmp)
+        zip_directory(tmp, zip_path)
+    return Path(zip_path), len(files)

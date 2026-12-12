@@ -6,6 +6,8 @@ app:
   log_path: results/logs/m256app.log            # rotating log file
   log_max_bytes: 1048576                        # rotate log after this many bytes
   log_backup_count: 5                           # number of rotated log files kept
+  user_settings_path: results/user_settings.json  # last used DB, recent DBs, SMTP settings (never the password)
+  recent_dbs_max: 8                             # number of recent databases listed in the File menu
   window_width: 1500                            # initial main window width (px)
   window_height: 880                            # initial main window height (px)
   left_panel_width: 270                         # initial image browser width (px)
@@ -82,3 +84,23 @@ export:
   colorbar_ticks: 6           # number of labelled ticks on the exported colorbar
   font_scale: 0.5             # OpenCV font scale of overlay texts
   line_px: 2                  # overlay line thickness (px)
+
+database:
+  backup_dir: results/backups             # default directory of backups and safety copies
+  backup_prefix: m256_backup              # default backup name: <prefix>_<YYYYmmdd-HHMMSS>.sqlite
+  safety_prefix: m256_before_restore      # name prefix of the automatic copy made before a restore
+
+email:
+  max_attachment_mb: 20                   # SMTP attachment size limit (MB); larger ZIPs are refused
+  smtp_timeout_s: 30                      # socket timeout of the SMTP connection (s)
+  outbox_dir: results/outbox              # where ZIPs prepared for e-mail are kept (the mail client reads them later)
+  zip_prefix: m256_export                 # default ZIP name: <prefix>_<YYYYmmdd-HHMMSS>.zip
+  default_ports:                          # port suggested for each SMTP security mode
+    none: 25
+    starttls: 587
+    ssl: 465
+
+help:
+  guide_path: docs/USER_GUIDE.md          # markdown shown by Help - User guide (F1)
+  window_width: 900                       # initial help window width (px)
+  window_height: 700                      # initial help window height (px)

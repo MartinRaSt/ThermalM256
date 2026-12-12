@@ -199,7 +199,7 @@ def test_frozen_frame_is_saved_as_capture(win):
 
 
 def test_about_dialog_opens(win, qapp):
-    dlg = AboutDialog(win.cfg, win)
+    dlg = AboutDialog(win.cfg, win.db, win)
     dlg.show()
     qapp.processEvents()
     assert dlg.isVisible()

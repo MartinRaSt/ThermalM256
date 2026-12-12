@@ -15,7 +15,7 @@ based on.
 | `docs/` | `WINDOWS_ADAPTATION.md` - frame layout and temperature formula found on Windows (MSMF vs. DSHOW backends); `stavprojektu.md` - project status (Czech). |
 | `data/samples/` | Example captures from 2026-05-12: temperature matrix (`*_matrix_*.csv`), raw frame (`*_raw_dump_*.bin`, 197,632 bytes) and snapshot (`*_snap_*.png`). |
 
-## M256 Thermal Studio (Windows / Linux)
+## M256 Thermal Studio v1.1.0 (Windows / Linux)
 
 Desktop application (PySide6 / Qt) for scientific work with M256 thermograms: live camera view,
 SQLite image database, import, ROI analysis (rectangles and polygons, unlimited) and export.
@@ -42,14 +42,24 @@ All tunable values are in `config.yaml` (every key is required).
 - Palettes and auto/manual temperature range with colorbar.
 - Import of matrix CSV, raw `.bin`, PNG exported by the app (via its sidecar); plain images as attachments;
   drag and drop.
-- Export of matrix CSV, PNG in the displayed palette (with overlay/colorbar), ROI statistics CSV,
-  per-ROI pixel CSV, JSON sidecar, raw `.bin`, attachments.
+- Export / Send (Ctrl+E): scope = current image, images selected in the browser or all images; content =
+  matrix CSV, ROI statistics CSV (all or only marked ROIs), per-ROI pixel CSV, PNG in the displayed palette,
+  JSON sidecar, summary `rois_all.csv`, raw `.bin`, attachments; destination = directory, ZIP file,
+  e-mail via the default mail client (Simple MAPI, Windows) or via SMTP (none / STARTTLS / SSL; the
+  password is asked every time and never stored; size limit `email.max_attachment_mb`).
+- Database menu (v1.1.0): verified online backup, restore with validation and automatic safety copy,
+  open / new database (last and recent databases remembered in `results/user_settings.json`), database
+  info; schema migration (v1 -> v2) with an automatic `<db>.pre_v1_<stamp>.sqlite` backup and rollback on error;
+  databases from newer application versions are refused.
+- Help: user guide in the application (F1), keyboard shortcuts, About (versions, DB schema versions, DB path,
+  copy to clipboard).
 
 **Shortcuts**
 
 | Key | Action |
 |---|---|
-| Ctrl+O / Ctrl+E / Ctrl+S | Import / Export / Save |
+| Ctrl+O / Ctrl+E / Ctrl+S | Import / Export and send / Save |
+| F1 | User guide |
 | Ctrl+K, F, Ctrl+Enter | Connect camera, Freeze, Capture to DB |
 | Ctrl+= / Ctrl+- / Ctrl+0 / Ctrl+1 | Zoom in / out / fit / 1:1 |
 | V, H, R, P (view focused) | Select, Pan, Rectangle, Polygon tool |
@@ -61,8 +71,10 @@ All tunable values are in `config.yaml` (every key is required).
 (MSMF frame layout, see below). Export sidecar: `<id>_<name>.json` + `<id>_<name>_matrix.csv` next to the
 `_view.png` (needed to re-import a PNG).
 
-**Database** (SQLite, schema versioned by `PRAGMA user_version`): `results/m256_thermal_studio.sqlite`
-(`app.db_path` in `config.yaml`); log in `results/logs/m256app.log`. Both are git-ignored.
+**Database** (SQLite, schema v2, versioned by `PRAGMA user_version`): `results/m256_thermal_studio.sqlite`
+(`app.db_path` in `config.yaml`; the last used database wins, see the Database menu); backups in
+`results/backups/`, ZIPs prepared for e-mail in `results/outbox/`, log in `results/logs/m256app.log`.
+All of `results/` is git-ignored. Core logic without Qt: `db.py`, `settings.py`, `mailer.py`, `exporters.py`.
 
 `src/m256app/frame.py` holds the camera/parsing code; `tests/test_frame.py` parses a stored raw dump and
 compares it with its CSV.

@@ -14,6 +14,7 @@ def test_main_starts_and_quits(tmp_path):
     cfg = yaml.safe_load((ROOT / "config.yaml").read_text())
     cfg["app"]["db_path"] = str(tmp_path / "db.sqlite")
     cfg["app"]["log_path"] = str(tmp_path / "log" / "app.log")
+    cfg["app"]["user_settings_path"] = str(tmp_path / "settings.json")
     path = tmp_path / "config.yaml"
     path.write_text(yaml.safe_dump(cfg))
     code = ("import m256app.__main__ as m; "

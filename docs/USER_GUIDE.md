@@ -1,7 +1,8 @@
 # M256 Thermal Studio - user guide
 
 M256 Thermal Studio is a desktop application for AMPBANK M256 thermograms: live camera view,
-a local image database, ROI analysis (rectangles and polygons), import and export.
+a local image database, ROI analysis (rectangles and polygons), import, export and e-mail sending,
+and database backup / restore.
 
 Start it with `run_app.bat` (Windows) or `run_app.sh`. All tunable values (database path, zoom
 limits, palettes, export upscale, ...) are in `config.yaml`; a missing key stops the application
@@ -81,22 +82,86 @@ A frozen camera frame that is not yet in the database is saved by Ctrl+S (it bec
 Several files can be imported at once; problems are listed in one summary dialog.
 To import an exported PNG, keep `<id>_<name>.json` and `<id>_<name>_matrix.csv` next to it.
 
-## Export (File - Export, Ctrl+E, or right-click in the browser)
+## Export and send (File - Export / Send, Ctrl+E, or right-click in the browser)
 
-Choose a directory and options (ROI overlay PNG, additional PNG without overlay, colorbar,
-per-ROI pixel CSVs). For every image `<id>_<name>` the following files are written:
+The dialog has three parts.
 
-- `_matrix.csv` - full temperature matrix (deg C, 3 decimals)
-- `_view.png` / `_view_clean.png` - image in the displayed palette and range, integer upscale from `config.yaml`
-- `_rois.csv` - one row per exported ROI plus FULL: metadata, geometry and all statistics
-- `_roi_<name>_pixels.csv` - x, y, temperature of every pixel of a ROI (optional)
-- `.json` - sidecar: metadata, ROI geometry, palette and range, application version
-- `.bin` - raw frame, if stored; `_attachment_<file>` - attachments
+**What to export (scope).** The current image, the images selected in the browser, or all images
+in the database (the number of images is shown; empty scopes are disabled).
 
-Also `rois_all.csv` with the ROI rows of all exported images.
+**Content.** Tick what you need:
+
+- temperature matrix CSV (`_matrix.csv`, deg C, 3 decimals)
+- ROI statistics CSV (`_rois.csv`: one row per ROI plus FULL, metadata, geometry, all statistics);
+  "only ROIs marked in the ROI table" leaves out ROIs whose first-column box is unticked (this
+  applies to the image currently open; other images export all their stored ROIs)
+- per-ROI pixel CSV (`_roi_<name>_pixels.csv`: x, y, temperature of every pixel)
+- PNG in the displayed palette and range (`_view.png` with ROI overlay, optionally `_view_clean.png`
+  without overlay, with or without colorbar; integer upscale from `config.yaml`)
+- JSON sidecar (`.json`: metadata, ROI geometry, palette and range, application version; needed to
+  re-import a PNG)
+- summary `rois_all.csv` with the ROI rows of all exported images
+- raw `.bin` frames and attachments (`_attachment_<file>`), if stored
+
+Files are named `<id>_<name>...`. At least one content option is required.
+
+**Destination.**
+
+1. *Save to directory* - the files are written into a directory.
+2. *Save as ZIP file* - the same files in one ZIP archive.
+3. *E-mail via default mail client (Simple MAPI, Windows only)* - the compose window of your
+   default mail program (Outlook, Thunderbird, ...) opens with the ZIP attached; you add recipients
+   and send it yourself. If no MAPI-capable client is installed an error explains it (use SMTP or
+   save the ZIP instead). The ZIP stays in the outbox folder (`email.outbox_dir`) because the mail
+   program reads it after the dialog closes. The option is disabled on Linux.
+4. *E-mail via SMTP* - a second dialog asks for To (several addresses separated by commas),
+   Subject, Body (prefilled with image names, ROI count and application version) and the SMTP
+   server: host, security (none / starttls / ssl), port (a default is suggested for each mode),
+   username (empty = no login) and sender address. These settings (not the password) are remembered in
+   `results/user_settings.json`. **The password is asked every time and is never stored or logged.**
+   The ZIP size limit is `email.max_attachment_mb` in `config.yaml`; a larger ZIP is refused with
+   advice to save to disk instead. Sending runs in the background with a busy indicator; any
+   server or network error is shown in a dialog.
+
+## Database management (menu Database)
+
+All data live in one SQLite file. The file used at the next start is the one you used last
+(remembered in `results/user_settings.json`); `app.db_path` in `config.yaml` is used when nothing is
+remembered or the remembered file is gone (a warning says so).
+
+- **Backup...** writes a consistent copy while the application is open (SQLite online backup).
+  Default name `m256_backup_<YYYYmmdd-HHMMSS>.sqlite` in `database.backup_dir`. The copy is verified
+  immediately (integrity check and the same number of images, ROIs and attachments as the source);
+  a failed verification is an error and no file is left behind. Pending edits are saved first.
+- **Restore from backup...** checks the chosen file first (it must be a healthy SQLite file with the
+  M256 tables and a schema not newer than the application), shows the counts in the current database
+  and in the backup, and asks for confirmation. Before anything is replaced the current database is
+  copied to `m256_before_restore_<stamp>.sqlite` in the backup directory (safety copy). A corrupt, foreign or
+  newer-schema file is refused and nothing changes.
+- **Open database...** and **New database...** switch the working file (File - Recent databases lists
+  the last ones). Unsaved changes of the open image are saved first, an unsaved frozen camera frame
+  asks what to do; cancel keeps everything as it was. Opening a file that is not an M256 database, or
+  a database from a newer application version, is refused. New refuses to overwrite an existing file.
+- **Database info...** shows path, file size, schema version, number of images, ROIs and attachments,
+  SQLite version and the time of the last backup.
+
+**Schema migration.** The database schema is versioned (application 1.1.0 uses schema v2; v2 adds a small
+`meta` table). Opening an older database first writes an automatic backup `<name>.pre_v<old>_<stamp>.sqlite`
+next to it, then upgrades it in a single transaction; if anything fails the transaction is rolled back and
+the original stays untouched. Your data are never changed by the upgrade except for the added table.
+
+## Help (menu Help)
+
+- **User guide (F1)** shows this document in a window.
+- **Keyboard shortcuts** lists all shortcuts of the application.
+- **About** shows the application version, the database schema version supported by the application
+  and of the open database, the full path of the open database, Python / Qt / OpenCV / NumPy / SQLite
+  versions, credits and license. "Copy to clipboard" copies this text for bug reports.
 
 ## Files
 
-- Database (SQLite): `results/m256_thermal_studio.sqlite` (see `app.db_path` in `config.yaml`).
-  Back it up by copying the file while the application is closed.
+- Database (SQLite): `results/m256_thermal_studio.sqlite` by default (`app.db_path`); the last used
+  file is remembered in `results/user_settings.json` (also recent databases and SMTP settings without password).
+- Backups and safety copies: `results/backups/` (`database.backup_dir`).
+- ZIPs prepared for e-mail: `results/outbox/` (`email.outbox_dir`); delete old ones when you like.
 - Log: `results/logs/m256app.log` (rotating). All error dialogs are also logged here.

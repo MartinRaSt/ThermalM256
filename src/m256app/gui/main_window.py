@@ -1,37 +1,45 @@
 """Main window: wires browser, thermal view, panels, camera, database, import and export."""
 
 import logging
-from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction, QActionGroup, QKeySequence
-from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QInputDialog, QLabel, QMainWindow, QMessageBox,
-                               QSpinBox, QSplitter, QTabWidget, QToolBar, QWidget)
+from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QMainWindow,
+                               QMenu, QMessageBox, QProgressDialog, QSpinBox, QSplitter, QTabWidget,
+                               QToolBar, QWidget)
 
-from .. import exporters, importers, palette
+from .. import exporters, importers, mailer, palette
 from ..camera import CameraWorker
-from ..db import Database, DatabaseError, ImageRecord, now_iso
+from ..db import (Database, DatabaseError, ImageRecord, now_iso, stamp, validate_file)
 from ..roi import Roi, full_stats, roi_stats, translate_within
-from ..version import APP_NAME
-from .about import AboutDialog
+from ..settings import UserSettings
+from ..version import APP_NAME, __version__
+from .about import AboutDialog, TextDialog, db_info_text
 from .browser import ImageBrowser
 from .export_dialog import ExportDialog
+from .help_window import HelpWindow
+from .mail_dialog import MailWorker, SmtpDialog
 from .panels import DisplayPanel, MetadataPanel, RoiTable
 from .thermal_view import ColorbarWidget, ThermalView
 
 log = logging.getLogger("m256app.gui")
-STAMP_FORMAT = "%Y%m%d-%H%M%S"
 IMPORT_FILTER = "Thermal data (*.csv *.bin *.png *.jpg *.jpeg);;All files (*)"
 STATUS_MS = 4000          # duration of transient status bar messages
 IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg")
+SQLITE_FILTER = "SQLite database (*.sqlite *.db);;All files (*)"
+SQLITE_SUFFIX = ".sqlite"
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, cfg, db=None):
+    def __init__(self, cfg, db=None, settings=None):
         super().__init__()
         self.cfg = cfg
+        self.settings = settings or UserSettings(cfg.path("app", "user_settings_path"),
+                                                 cfg["app"]["recent_dbs_max"])
         self.db = db or Database(cfg.path("app", "db_path"))
+        self.help_win = None
+        self.mail_worker = None
         self.cur = None           # ImageRecord shown (id None = unsaved camera frame)
         self.rois = []
         self.dirty = False
@@ -41,6 +49,7 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self.browser.refresh()
         self._update_title()
+        self._remember_db()
 
     # ------------------------------------------------------------------ UI
     def _build_ui(self):
@@ -107,7 +116,7 @@ class MainWindow(QMainWindow):
 
     def _build_actions(self):
         self.act_import = self._act("Import...", self.import_dialog, "Ctrl+O")
-        self.act_export = self._act("Export...", lambda: self.export_images(None), "Ctrl+E")
+        self.act_export = self._act("Export / Send...", lambda: self.export_images(None), "Ctrl+E")
         self.act_save = self._act("Save", self.save, "Ctrl+S")
         self.act_quit = self._act("Quit", self.close, "Ctrl+Q")
         self.act_copy = self._act("Copy ROIs", self.copy_rois, "Ctrl+C", view_scoped=True)
@@ -130,7 +139,14 @@ class MainWindow(QMainWindow):
         self.act_connect = self._act("Connect camera", self.toggle_camera, "Ctrl+K")
         self.act_freeze = self._act("Freeze", lambda: None, "F", checkable=True, view_scoped=True)
         self.act_capture = self._act("Capture to DB", self.save, "Ctrl+Return")
-        self.act_about = self._act("About", lambda: AboutDialog(self.cfg, self).exec())
+        self.act_backup = self._act("Backup...", self.backup_database)
+        self.act_restore = self._act("Restore from backup...", self.restore_database)
+        self.act_open_db = self._act("Open database...", self.open_database)
+        self.act_new_db = self._act("New database...", self.new_database)
+        self.act_db_info = self._act("Database info...", self.show_db_info)
+        self.act_help = self._act("User guide", self.show_help, "F1")
+        self.act_shortcuts = self._act("Keyboard shortcuts", self.show_shortcuts)
+        self.act_about = self._act("About", self.show_about)
 
     def _build_menus(self):
         mb = self.menuBar()
@@ -138,7 +154,14 @@ class MainWindow(QMainWindow):
         for act in (self.act_import, self.act_export, self.act_save):
             menu.addAction(act)
         menu.addSeparator()
+        self.menu_recent = menu.addMenu("Recent databases")
+        self.menu_recent.aboutToShow.connect(self._fill_recent)
+        menu.addSeparator()
         menu.addAction(self.act_quit)
+        menu = mb.addMenu("&Database")
+        for act in (self.act_backup, self.act_restore, None, self.act_open_db, self.act_new_db, None,
+                    self.act_db_info):
+            menu.addSeparator() if act is None else menu.addAction(act)
         menu = mb.addMenu("&Edit")
         for act in (self.act_copy, self.act_paste, self.act_delete, self.act_all):
             menu.addAction(act)
@@ -151,7 +174,9 @@ class MainWindow(QMainWindow):
         menu = mb.addMenu("&Camera")
         for act in (self.act_connect, self.act_freeze, self.act_capture):
             menu.addAction(act)
-        mb.addMenu("&Help").addAction(self.act_about)
+        menu = mb.addMenu("&Help")
+        for act in (self.act_help, self.act_shortcuts, self.act_about):
+            menu.addAction(act)
 
     def _build_toolbar(self):
         tb = QToolBar("Main")
@@ -173,7 +198,7 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------ helpers
     def _error(self, title, exc):
-        expected = isinstance(exc, (importers.ImportFailure, ValueError))
+        expected = isinstance(exc, (importers.ImportFailure, ValueError, mailer.MailError))
         log.error("%s: %s", title, exc, exc_info=not expected)
         QMessageBox.critical(self, title, str(exc))
 
@@ -183,7 +208,8 @@ class MainWindow(QMainWindow):
 
     def _update_title(self):
         name = self.cur.name if self.cur is not None and self.cur.name else ""
-        self.setWindowTitle(APP_NAME + (f" - {name}" if name else "") + (" *" if self.dirty else ""))
+        self.setWindowTitle(APP_NAME + (f" - {name}" if name else "") + f" [{self.db.path.name}]"
+                            + (" *" if self.dirty else ""))
 
     def _on_cursor(self, px):
         self.lbl_pixel.setText("" if px is None else f"Pixel ({px[0]}, {px[1]}): {px[2]:.2f} C")
@@ -290,7 +316,7 @@ class MainWindow(QMainWindow):
                 return True
             meta = self.meta.get()
             name = meta.pop("name") or (f"{self.cfg['camera']['capture_name_prefix']} "
-                                        f"{datetime.now().strftime(STAMP_FORMAT)}")
+                                        f"{stamp()}")
             meta["captured_at"] = meta["captured_at"] or now_iso()
             new_id = self.db.add_image(self.cur.temps, "camera", name, raw=self.cur.raw, **meta)
             live = self.camera is not None
@@ -494,39 +520,117 @@ class MainWindow(QMainWindow):
             return False
         return True
 
-    def export_images(self, ids):
-        """Export the given image ids (None = current image) after asking for options."""
-        if ids is None:
-            if self.cur is None:
-                return
-            if self.cur.id is None and not self.save():
-                return
-            ids = [self.cur.id]
-        if self.cur is not None and self.cur.id in ids and self.dirty and not self.save():
-            return
-        dlg = ExportDialog(self.cfg.path("export", "default_dir"), len(ids), self)
-        if dlg.exec() != ExportDialog.Accepted:
-            return
-        try:
-            n = self.run_export(ids, dlg.out_dir(), dlg.options())
-        except (OSError, DatabaseError, KeyError, ValueError) as exc:
-            self._error("Export", exc)
-            return
-        QMessageBox.information(self, "Export",
-                                f"Exported {len(ids)} image(s) ({n} files) to\n{dlg.out_dir()}")
+    def _items(self, ids, options):
+        cur = (self.cur.id, self.rois) if self.cur is not None and self.cur.id is not None else None
+        return exporters.collect_items(self.db, ids, self.display.resolve, options.only_marked, cur)
 
     def run_export(self, ids, out_dir, options):
         """Export stored images with the current display settings; returns the number of files written."""
-        items = []
-        for iid in ids:
-            rec = self.db.get_image(iid)
-            if self.cur is not None and self.cur.id == iid:
-                rois = [r for r in self.rois if r.export]
+        return len(exporters.export_items(self._items(ids, options), options, self.cfg["export"], out_dir))
+
+    def export_images(self, ids=None):
+        """Open the Export / Send dialog; `ids` (browser context menu) preselects the 'selected' scope."""
+        selected = self.browser.selected_ids() if ids is None else list(ids)
+        counts = {"current": int(self.cur is not None), "selected": len(selected),
+                  "all": len(self.db.list_images())}
+        if not any(counts.values()):
+            QMessageBox.information(self, "Export / Send", "The database contains no images yet.")
+            return
+        default = "selected" if ids else "current" if counts["current"] else "all"
+        dlg = ExportDialog(self.cfg, counts, default, self)
+        if dlg.exec() == ExportDialog.Accepted:
+            self.perform_export(dlg.request(), selected)
+
+    def _scope_ids(self, scope, selected):
+        if scope == "current":
+            if self.cur.id is None:
+                if self.camera is not None:
+                    raise ValueError("Capture the live frame (Ctrl+Enter) or open a stored image first")
+                if not self.save():
+                    return None
+            ids = [self.cur.id]
+        elif scope == "selected":
+            ids = selected
+        else:
+            ids = sorted(r["id"] for r in self.db.list_images())
+        if self.cur is not None and self.cur.id in ids and self.dirty and not self.save():
+            return None
+        return ids
+
+    def perform_export(self, req, selected):
+        """Run an ExportRequest: directory, ZIP, Simple MAPI or SMTP. Errors are shown in dialogs."""
+        ex, em = self.cfg["export"], self.cfg["email"]
+        try:
+            ids = self._scope_ids(req.scope, selected)
+            if ids is None:
+                return
+            if not ids:
+                raise ValueError("No images in the chosen scope (select images in the browser first)")
+            items = self._items(ids, req.options)
+            if req.dest == "dir":
+                n = len(exporters.export_items(items, req.options, ex, req.path))
+                QMessageBox.information(self, "Export", f"Exported {len(ids)} image(s) ({n} files) to\n{req.path}")
+            elif req.dest == "zip":
+                _, n = exporters.export_zip(items, req.options, ex, req.path)
+                QMessageBox.information(self, "Export", f"Packed {len(ids)} image(s) ({n} files) into\n{req.path}")
             else:
-                rois = self.db.list_rois(iid)
-            items.append(exporters.ExportItem(rec, rois, self.db.list_attachments(iid),
-                                              self.display.resolve(rec.temps)))
-        return len(exporters.export_items(items, options, self.cfg["export"], out_dir))
+                zip_path = self.cfg.path("email", "outbox_dir") / f"{em['zip_prefix']}_{stamp()}.zip"
+                subject = f"{APP_NAME} export {stamp()}"
+                body = mailer.default_body([i.record.name for i in items], sum(len(i.rois) for i in items),
+                                           APP_NAME, __version__)
+                if req.dest == "mapi":
+                    self._send_mapi(items, req.options, zip_path, subject, body)
+                else:
+                    self._send_smtp(items, req.options, zip_path, subject, body)
+        except (OSError, DatabaseError, KeyError, ValueError, mailer.MailError) as exc:
+            self._error("Export / Send", exc)
+
+    def _send_mapi(self, items, options, zip_path, subject, body):
+        exporters.export_zip(items, options, self.cfg["export"], zip_path)
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            opened = mailer.send_mapi(zip_path, subject, body)
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.statusBar().showMessage(
+            f"Mail client opened with {zip_path.name}." if opened else "E-mail cancelled.", STATUS_MS)
+        if opened:
+            QMessageBox.information(self, "E-mail", f"The compose window was opened.\nThe ZIP is kept in\n{zip_path}")
+
+    def _send_smtp(self, items, options, zip_path, subject, body):
+        dlg = SmtpDialog(self.cfg, self.settings.smtp(), subject, body, self)
+        if dlg.exec() != SmtpDialog.Accepted:
+            return
+        v, password, em = dlg.values(), dlg.password.text(), self.cfg["email"]
+        self.settings.save_smtp(dlg.settings_values())
+
+        def job():
+            exporters.export_zip(items, options, self.cfg["export"], zip_path)
+            mailer.check_size(zip_path, em["max_attachment_mb"])
+            msg = mailer.build_message(v["sender"], v["recipients"], v["subject"], v["body"], zip_path)
+            mailer.send_smtp(msg, v["host"], v["port"], v["security"], v["username"], password,
+                             em["smtp_timeout_s"])
+        self.start_mail_job(job, f"Sent to {', '.join(v['recipients'])}.")
+
+    def start_mail_job(self, job, done_text):
+        """Run `job` in a worker thread behind a busy indicator; result goes to a dialog."""
+        busy = QProgressDialog("Preparing and sending e-mail...", None, 0, 0, self)
+        busy.setWindowTitle("E-mail")
+        busy.setWindowModality(Qt.WindowModal)
+        busy.setMinimumDuration(0)
+        self.mail_worker = MailWorker(job, self)
+
+        def finished(error):
+            busy.close()
+            if error:
+                log.error("E-mail failed: %s", error)
+                QMessageBox.critical(self, "E-mail", error)
+            else:
+                QMessageBox.information(self, "E-mail", done_text)
+        self.mail_worker.succeeded.connect(lambda: finished(None))
+        self.mail_worker.failed.connect(finished)
+        self.mail_worker.start()
+        busy.show()
 
     # ------------------------------------------------------------ browser actions
     def rename_image(self, image_id):
@@ -550,6 +654,156 @@ class MainWindow(QMainWindow):
         if self.cur is not None and self.cur.id in ids:
             self._set_current(None, [])
         self.browser.refresh()
+
+    # ------------------------------------------------------------ database management
+    def _remember_db(self):
+        try:
+            self.settings.remember_db(self.db.path)
+        except OSError as exc:
+            self._error("Settings", exc)
+
+    def _flush(self):
+        """Save pending edits of a stored image without prompting. False = failed (error shown)."""
+        if self.cur is not None and self.cur.id is not None and self.dirty:
+            try:
+                self._save_existing()
+            except (ValueError, DatabaseError, KeyError, OSError) as exc:
+                self._error("Save", exc)
+                return False
+        return True
+
+    def _db_changed(self):
+        """Reload the GUI after the database content or file was replaced."""
+        self.disconnect_camera()
+        self._set_current(None, [])
+        self.browser.set_db(self.db)
+        self._update_title()
+
+    def backup_database(self):
+        if not self._flush():
+            return None
+        d = self.cfg["database"]
+        default = self.cfg.path("database", "backup_dir") / f"{d['backup_prefix']}_{stamp()}{SQLITE_SUFFIX}"
+        path, _ = QFileDialog.getSaveFileName(self, "Backup database", str(default), SQLITE_FILTER)
+        return self.run_backup(path) if path else None
+
+    def run_backup(self, path):
+        try:
+            info = self.db.backup(path)
+        except (DatabaseError, OSError) as exc:
+            self._error("Backup", exc)
+            return None
+        c = info.counts
+        QMessageBox.information(self, "Backup", f"Backup written and verified (integrity ok, counts equal):\n{path}\n\n"
+                                f"{c['images']} image(s), {c['rois']} ROI(s), {c['attachments']} attachment(s).")
+        return Path(path)
+
+    def restore_database(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Restore from backup",
+                                              str(self.cfg.path("database", "backup_dir")), SQLITE_FILTER)
+        return self.run_restore(path) if path else False
+
+    def run_restore(self, path):
+        """Validate, confirm (with counts), save a safety copy, restore and reload. True on success."""
+        try:
+            info = validate_file(path)
+            now = self.db.counts()
+        except (DatabaseError, OSError) as exc:
+            self._error("Restore", exc)
+            return False
+        c = info.counts
+        ans = QMessageBox.question(
+            self, "Restore",
+            f"Replace the current database\n{self.db.path}\n({now['images']} images, {now['rois']} ROIs, "
+            f"{now['attachments']} attachments)\n\nby the backup\n{path}\n({c['images']} images, {c['rois']} ROIs, "
+            f"{c['attachments']} attachments, schema v{info.schema_version})?\n\n"
+            "A safety copy of the current database is made first.")
+        if ans != QMessageBox.Yes or not self._leave_current():
+            return False
+        d = self.cfg["database"]
+        safety = self.cfg.path("database", "backup_dir") / f"{d['safety_prefix']}_{stamp()}{SQLITE_SUFFIX}"
+        try:
+            self.db.restore_from(path, safety)
+        except (DatabaseError, OSError) as exc:
+            self._error("Restore", exc)
+            self._db_changed()
+            return False
+        self._db_changed()
+        QMessageBox.information(self, "Restore", f"Database restored from\n{path}\n\nSafety copy of the previous "
+                                f"content:\n{safety}")
+        return True
+
+    def open_database(self, path=None):
+        if not path:
+            path, _ = QFileDialog.getOpenFileName(self, "Open database", str(self.db.path.parent), SQLITE_FILTER)
+        return self.switch_database(path, create=False) if path else False
+
+    def new_database(self):
+        path, _ = QFileDialog.getSaveFileName(self, "New database", str(self.db.path.parent), SQLITE_FILTER)
+        return self.switch_database(path, create=True) if path else False
+
+    def switch_database(self, path, create):
+        """Make another file the working database. Unsaved changes are saved/asked first; on any
+        failure the current database stays open."""
+        path = Path(path)
+        try:
+            if create and path.exists():
+                raise ValueError(f"{path} already exists; use Open database to open it")
+            if not create:
+                validate_file(path)         # also refuses foreign SQLite files and newer schemas
+            if path.exists() and path.resolve() == self.db.path.resolve():
+                return True
+        except (DatabaseError, ValueError) as exc:
+            self._error("Open database", exc)
+            return False
+        if not self._leave_current():
+            return False
+        try:
+            new = Database(path)
+        except (DatabaseError, OSError) as exc:
+            self._error("Open database", exc)
+            return False
+        old, self.db = self.db, new
+        old.close()
+        self._db_changed()
+        self._remember_db()
+        self.statusBar().showMessage(f"Opened database {path}", STATUS_MS)
+        return True
+
+    def show_db_info(self):
+        TextDialog("Database info", db_info_text(self.db.info()), self).exec()
+
+    def _fill_recent(self):
+        self.menu_recent.clear()
+        recent = self.settings.recent_dbs()
+        for p in recent:
+            act = self.menu_recent.addAction(p)
+            act.setEnabled(Path(p).resolve() != self.db.path.resolve())
+            act.triggered.connect(lambda _=False, q=p: self.open_database(q))
+        if not recent:
+            self.menu_recent.addAction("(none)").setEnabled(False)
+
+    # ------------------------------------------------------------ help
+    def show_about(self):
+        AboutDialog(self.cfg, self.db, self).exec()
+
+    def show_help(self):
+        try:
+            if self.help_win is None:
+                self.help_win = HelpWindow(self.cfg, self)
+        except OSError as exc:
+            self._error("User guide", exc)
+            return
+        self.help_win.show()
+        self.help_win.raise_()
+
+    def shortcuts_text(self):
+        rows = sorted({(a.text().replace("&", ""), ", ".join(k.toString() for k in a.shortcuts()))
+                       for a in self.findChildren(QAction) if a.shortcuts()})
+        return "\n".join(f"{keys:24s} {text}" for text, keys in rows)
+
+    def show_shortcuts(self):
+        TextDialog("Keyboard shortcuts", self.shortcuts_text(), self).exec()
 
     # ------------------------------------------------------------ drag & drop, close
     def dragEnterEvent(self, event):

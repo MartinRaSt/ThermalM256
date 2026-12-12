@@ -12,7 +12,7 @@ _ANY_SIGN = {"display.range_limit_min_c", "display.range_limit_max_c"}
 _SCHEMA = {
     "app": {"db_path": str, "log_path": str, "log_max_bytes": int, "log_backup_count": int,
             "window_width": int, "window_height": int, "left_panel_width": int,
-            "right_panel_width": int},
+            "right_panel_width": int, "user_settings_path": str, "recent_dbs_max": int},
     "camera": {"default_index": int, "max_index": int, "poll_interval_ms": int,
                "stop_timeout_ms": int, "capture_name_prefix": str},
     "display": {"initial_scale": float, "default_colormap": str, "colormaps": dict,
@@ -28,7 +28,12 @@ _SCHEMA = {
     "export": {"default_dir": str, "upscale": int, "csv_float_format": str, "matrix_float_format": str,
                "colorbar_width_px": int, "colorbar_gap_px": int, "colorbar_label_px": int,
                "colorbar_ticks": int, "font_scale": float, "line_px": int},
+    "database": {"backup_dir": str, "backup_prefix": str, "safety_prefix": str},
+    "email": {"max_attachment_mb": int, "smtp_timeout_s": int, "outbox_dir": str, "zip_prefix": str,
+              "default_ports": dict},
+    "help": {"guide_path": str, "window_width": int, "window_height": int},
 }
+SMTP_SECURITY = ("none", "starttls", "ssl")
 # Keys that may legitimately be zero.
 _ALLOW_ZERO = {"app.log_backup_count", "view.roi_fill_alpha", "view.crosshair_label_pad_px",
                "display.range_decimals", "display.stats_decimals", "view.crosshair_label_offset_px",
@@ -78,6 +83,10 @@ def validate(data):
         raise ConfigError("view.zoom_min < view.zoom_max and view.zoom_step > 1 are required")
     if not data["roi"]["palette"] or not all(isinstance(c, str) for c in data["roi"]["palette"]):
         raise ConfigError("roi.palette must be a non-empty list of color strings")
+    ports = data["email"]["default_ports"]
+    if sorted(ports) != sorted(SMTP_SECURITY) or not all(isinstance(p, int) and 0 < p < 65536
+                                                         for p in ports.values()):
+        raise ConfigError(f"email.default_ports must map exactly {list(SMTP_SECURITY)} to valid ports")
     if not 0 <= v["roi_fill_alpha"] <= 255:
         raise ConfigError("view.roi_fill_alpha must be in 0..255")
 
