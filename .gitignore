@@ -4,3 +4,4 @@ __pycache__/
 *.pyc
 *.avi
 .claude/
+results/
