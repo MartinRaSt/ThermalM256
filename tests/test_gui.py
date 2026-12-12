@@ -258,3 +258,23 @@ def test_toolbar_actions_have_icons(win):
     assert len(acts) >= 15
     missing = [a.text() for a in acts if a.icon().isNull()]
     assert not missing, f"toolbar actions without icon: {missing}"
+
+
+def test_toolbar_palette_combo_synced_with_display_tab(win):
+    combo, tab = win.combo_palette, win.display.combo
+    assert combo.count() == tab.count() > 1
+    combo.setCurrentIndex(1)
+    assert tab.currentIndex() == 1
+    tab.setCurrentIndex(0)
+    assert combo.currentIndex() == 0
+
+
+def test_roi_label_background_behind_text(win):
+    from PySide6.QtWidgets import QGraphicsItem
+    from m256app.gui.roi_items import RoiItem
+    win.import_files([SAMPLE_BIN])
+    roi = win.add_roi_shape(R.Rect(10, 20, 30, 40))
+    items = [i for i in win.view.scene().items() if isinstance(i, RoiItem)]
+    assert len(items) == 1 and win.view.item_for(roi) is items[0]
+    for it in items:
+        assert it.label_bg.flags() & QGraphicsItem.ItemStacksBehindParent

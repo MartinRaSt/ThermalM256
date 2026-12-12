@@ -4,7 +4,7 @@ import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QFont, QPainterPath, QPen, QTransform
 from PySide6.QtWidgets import (QGraphicsItem, QGraphicsPathItem, QGraphicsRectItem,
-                               QGraphicsSimpleTextItem)
+                               QGraphicsSimpleTextItem, QStyle)
 
 from ..roi import Polygon, Rect, translate_within
 
@@ -79,7 +79,7 @@ class RoiItem(QGraphicsPathItem):
         self.label_bg = QGraphicsRectItem(self.label)
         self.label_bg.setPen(QPen(Qt.NoPen))
         self.label_bg.setBrush(QBrush(QColor(0, 0, 0, LABEL_BG_ALPHA)))
-        self.label_bg.setZValue(-1)
+        self.label_bg.setFlag(QGraphicsItem.ItemStacksBehindParent)  # child would otherwise cover the text
         self.apply_style()
         self.rebuild()
 
@@ -92,6 +92,18 @@ class RoiItem(QGraphicsPathItem):
         fill.setAlpha(self.view_cfg["roi_fill_alpha"])
         self.setBrush(QBrush(fill))
         self.label.setBrush(QBrush(QColor(self.view_cfg["roi_label_color"])))
+
+    def paint(self, painter, option, widget=None):
+        # dark halo under the coloured outline keeps the ROI visible on any palette
+        halo = QPen(self.pen())
+        halo.setColor(QColor(self.view_cfg["roi_halo_color"]))
+        halo.setWidthF(self.pen().widthF() + 2 * self.view_cfg["roi_halo_px"])
+        halo.setStyle(Qt.SolidLine)
+        painter.setPen(halo)
+        painter.setBrush(Qt.NoBrush)
+        painter.drawPath(self.path())
+        option.state &= ~QStyle.State_Selected   # no default dotted selection rectangle
+        super().paint(painter, option, widget)
 
     def set_label(self, text):
         self.label.setText(text)

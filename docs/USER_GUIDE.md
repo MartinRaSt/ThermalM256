@@ -11,9 +11,12 @@ with an error message.
 ## Window layout
 
 - **Top: toolbar** with icons (hover for the name and shortcut): Import, Export / Send, Save;
-  Select, Pan, Rectangle, Polygon; Zoom in, Zoom out, Fit, 1:1; camera index, Connect camera,
+  Select, Pan, Rectangle, Polygon; Zoom in, Zoom out, Fit, 1:1; Palette (same as the Display
+  tab, synced); camera index, Connect camera,
   Freeze, Capture to DB; Copy, Paste, Delete ROIs; User guide. Icon size: `view.toolbar_icon_px`
   in `config.yaml`.
+- **ROI outlines** have a dark halo so they stay visible on any palette
+  (`view.roi_line_width_px`, `view.roi_halo_px`, `view.roi_halo_color`).
 - **Left: image browser.** All images stored in the database with thumbnail, name, date and tags.
   Type in the search box to filter by name, tags or note. Click an image to open it. Select
   several images (Ctrl/Shift-click) and use the right-click menu to export or delete them.

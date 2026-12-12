@@ -5,7 +5,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QAction, QActionGroup, QIcon, QKeySequence
-from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QMainWindow,
+from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QMainWindow,
                                QMenu, QMessageBox, QProgressDialog, QSpinBox, QSplitter, QTabWidget,
                                QToolBar, QWidget)
 
@@ -201,6 +201,16 @@ class MainWindow(QMainWindow):
         tb.addSeparator()
         for act in (self.act_zin, self.act_zout, self.act_fit, self.act_1to1):
             tb.addAction(act)
+        tb.addSeparator()
+        tb.addWidget(QLabel(" Palette "))
+        # same model as the Display tab combo; the two are kept in sync both ways
+        self.combo_palette = QComboBox()
+        self.combo_palette.setToolTip("Colour palette")
+        self.combo_palette.setModel(self.display.combo.model())
+        self.combo_palette.setCurrentIndex(self.display.combo.currentIndex())
+        self.combo_palette.currentIndexChanged.connect(self.display.combo.setCurrentIndex)
+        self.display.combo.currentIndexChanged.connect(self.combo_palette.setCurrentIndex)
+        tb.addWidget(self.combo_palette)
         tb.addSeparator()
         tb.addWidget(QLabel(" Camera index "))
         self.spin_index = QSpinBox()

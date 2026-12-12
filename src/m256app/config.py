@@ -23,7 +23,7 @@ _SCHEMA = {
              "crosshair_label_offset_px": int, "background": str, "handle_size_px": int,
              "edge_hit_px": int, "min_roi_size_px": float, "roi_line_width_px": int,
              "roi_label_pt": int, "roi_label_color": str, "roi_fill_alpha": int,
-             "toolbar_icon_px": int},
+             "toolbar_icon_px": int, "roi_halo_color": str, "roi_halo_px": int},
     "roi": {"name_prefix": str, "paste_offset_px": float, "palette": list},
     "thumbnail": {"width_px": int},
     "export": {"default_dir": str, "upscale": int, "csv_float_format": str, "matrix_float_format": str,

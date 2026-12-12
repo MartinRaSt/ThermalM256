@@ -3,7 +3,7 @@
 import math
 
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
-from PySide6.QtGui import QBrush, QColor
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QColorDialog, QComboBox, QDoubleSpinBox,
                                QFormLayout, QLabel, QLineEdit, QPlainTextEdit, QRadioButton,
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
@@ -70,7 +70,7 @@ class RoiTable(QTableWidget):
         self.setItem(row, COL_NAME, item(name, editable=roi is not None))
         color = item("")
         if roi is not None:
-            color.setBackground(QBrush(QColor(roi.color)))
+            color.setData(Qt.DecorationRole, QColor(roi.color))  # swatch stays visible in a selected row
         self.setItem(row, COL_COLOR, color)
         self.setItem(row, COL_SHAPE, item("image" if roi is None else roi.shape.kind))
         for c in range(COL_N, len(COLUMNS)):
@@ -117,7 +117,7 @@ class RoiTable(QTableWidget):
         roi = self._rois[row - 1]
         color = QColorDialog.getColor(QColor(roi.color), self, "ROI color")
         if color.isValid():
-            self.item(row, COL_COLOR).setBackground(QBrush(color))
+            self.item(row, COL_COLOR).setData(Qt.DecorationRole, color)
             self.colorEdited.emit(roi, color.name().upper())
 
 

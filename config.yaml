@@ -52,7 +52,9 @@ view:
   handle_size_px: 9           # ROI handle size (screen px)
   edge_hit_px: 6              # tolerance for double-click on a polygon edge (screen px)
   min_roi_size_px: 1.0        # rectangles smaller than this (sensor px) are discarded
-  roi_line_width_px: 2        # ROI outline width (screen px)
+  roi_line_width_px: 3        # ROI outline width (screen px)
+  roi_halo_color: "#000000"   # dark halo drawn under every ROI outline (visibility on any palette)
+  roi_halo_px: 1              # halo width on each side of the outline (screen px)
   roi_label_pt: 9             # ROI label font size (pt)
   roi_label_color: "#FFFFFF"   # ROI label text color (drawn on a dark background)
   roi_fill_alpha: 40          # ROI fill opacity 0-255
