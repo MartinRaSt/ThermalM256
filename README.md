@@ -8,31 +8,64 @@ based on.
 
 | Folder | Content |
 |---|---|
+| `src/m256app/` | M256 Thermal Studio application (see below). |
 | `src/` | `M256_PC.py` - Windows PC reader (OpenCV): live thermal view, colormaps, blur/contrast, video recording, snapshot (PNG) and full temperature matrix export (CSV + raw frame dump). |
 | `android/` | `M256ThermalCore.java` - Android/Java engine that parses one raw 386-row UVC frame into a 192x256 Celsius matrix, min/max/avg statistics and a visual bitmap; CSV/PNG export. |
 | `original/` | `M256.py` - original Raspberry Pi reader (Ivan Gordeyev, based on Les Wright's PyThermalCamera), its Apache 2.0 `LICENSE` and the upstream archive. |
 | `docs/` | `WINDOWS_ADAPTATION.md` - frame layout and temperature formula found on Windows (MSMF vs. DSHOW backends); `stavprojektu.md` - project status (Czech). |
 | `data/samples/` | Example captures from 2026-05-12: temperature matrix (`*_matrix_*.csv`), raw frame (`*_raw_dump_*.bin`, 197,632 bytes) and snapshot (`*_snap_*.png`). |
 
-## GUI viewer (Windows)
+## M256 Thermal Studio (Windows / Linux)
+
+Desktop application (PySide6 / Qt) for scientific work with M256 thermograms: live camera view,
+SQLite image database, import, ROI analysis (rectangles and polygons, unlimited) and export.
+Full manual: [docs/USER_GUIDE.md](docs/USER_GUIDE.md); specification: [docs/APP_SPEC.md](docs/APP_SPEC.md).
 
 ```bat
 python -m venv venv
 venv\Scripts\pip install -r requirements.txt
-run_gui.bat
+run_app.bat
+run_tests.bat
 ```
 
-`src/m256_gui.py` (tkinter):
+(`run_app.sh` / `run_tests.sh` on Linux; the scripts use the project venv with `PYTHONPATH=src`.)
+All tunable values are in `config.yaml` (every key is required).
 
-- **Connect** - opens the camera at the given index (MSMF, then DSHOW) and shows the live thermal image.
-- **Mouse over the image** - crosshair with the temperature of the pixel under the cursor; status bar shows pixel coordinates, min and max.
-- **Freeze** - holds the current frame so it can be inspected with the mouse.
-- **Save CSV** - writes the 192x256 Celsius matrix (`M256_matrix_*.csv`), a PNG snapshot and the raw frame (`*.bin`) to `results/captures/`.
-- **Open CSV** - loads a saved matrix and shows it (works without the camera).
-- Colormap selector (Inferno, Jet, Hot, Turbo, Bone).
+**Features**
 
-`src/m256_frame.py` holds the shared camera/parsing code; `python src/m256_frame.py`
-is a self-check that parses a stored raw dump and compares it with its CSV.
+- Live camera view (index editable), Freeze, Capture to DB (temperatures + raw frame + ROIs + metadata).
+- Image database with thumbnails, search, rename, delete, tags, note and measurement metadata
+  (emissivity, reflected/ambient temperature, distance).
+- Zoom (wheel, buttons), pan, nearest-neighbour pixels, crosshair with the temperature under the cursor.
+- Rectangle and polygon ROIs: draw, move, resize, copy/paste (also to another image), live statistics
+  (min, max, mean, median, std, percentiles, IQR, positions of min/max, ...) per ROI and for the whole image.
+- Palettes and auto/manual temperature range with colorbar.
+- Import of matrix CSV, raw `.bin`, PNG exported by the app (via its sidecar); plain images as attachments;
+  drag and drop.
+- Export of matrix CSV, PNG in the displayed palette (with overlay/colorbar), ROI statistics CSV,
+  per-ROI pixel CSV, JSON sidecar, raw `.bin`, attachments.
+
+**Shortcuts**
+
+| Key | Action |
+|---|---|
+| Ctrl+O / Ctrl+E / Ctrl+S | Import / Export / Save |
+| Ctrl+K, F, Ctrl+Enter | Connect camera, Freeze, Capture to DB |
+| Ctrl+= / Ctrl+- / Ctrl+0 / Ctrl+1 | Zoom in / out / fit / 1:1 |
+| V, H, R, P (view focused) | Select, Pan, Rectangle, Polygon tool |
+| Space + drag, middle button | Pan |
+| Enter / double-click, Esc | Close / cancel polygon |
+| Delete, Ctrl+C, Ctrl+V, Ctrl+A (view focused) | Delete, copy, paste, select all ROIs |
+
+**File formats.** Matrix CSV: 192 rows x 256 comma separated floats (deg C). Raw `.bin`: 197,632 bytes
+(MSMF frame layout, see below). Export sidecar: `<id>_<name>.json` + `<id>_<name>_matrix.csv` next to the
+`_view.png` (needed to re-import a PNG).
+
+**Database** (SQLite, schema versioned by `PRAGMA user_version`): `results/m256_thermal_studio.sqlite`
+(`app.db_path` in `config.yaml`); log in `results/logs/m256app.log`. Both are git-ignored.
+
+`src/m256app/frame.py` holds the camera/parsing code; `tests/test_frame.py` parses a stored raw dump and
+compares it with its CSV.
 Note: `data/samples/M256_matrix_20260512-224926.csv` was written by an older parser
 (thermal data from row 192, i.e. including the 2 metadata rows); the `.bin` next to it is correct.
 

@@ -1,4 +1,4 @@
-"""Camera access and raw frame parsing for the AMPBANK M256 (shared by GUI and tests)."""
+"""Camera access and raw frame parsing for the AMPBANK M256 (no Qt)."""
 
 import cv2
 import numpy as np
@@ -37,22 +37,17 @@ def frame_to_celsius(frame):
     return raw16.astype(np.float32) / 64.0 - 273.15
 
 
-def colorize(temps, colormap=cv2.COLORMAP_INFERNO):
-    """Min-max normalize temperatures and apply an OpenCV colormap; returns an RGB uint8 image."""
-    lo, hi = float(temps.min()), float(temps.max())
-    norm = ((temps - lo) / max(hi - lo, 1e-6) * 255).astype(np.uint8)
-    return cv2.cvtColor(cv2.applyColorMap(norm, colormap), cv2.COLOR_BGR2RGB)
+def frame_to_raw_bytes(frame):
+    """Normalize a camera frame (MSMF or DSHOW layout) to the MSMF byte layout (RAW_SIZE bytes)."""
+    if frame.size == RAW_SIZE:
+        return np.ascontiguousarray(frame).tobytes()
+    if frame.ndim == 3 and frame.shape[0] == FULL_ROWS:
+        return np.ascontiguousarray(frame.reshape(FULL_ROWS, -1)[:, :WIDTH * 2]).tobytes()
+    raise ValueError(f"Unexpected frame shape {frame.shape}")
 
 
-if __name__ == "__main__":
-    # Self-check: parsing a stored raw dump must reproduce the matrix saved with it.
-    from pathlib import Path
-    samples = Path(__file__).resolve().parent.parent / "data" / "samples"
-    # The 224926 sample CSV was written by an older parser (thermal start row 192, includes metadata rows).
-    for dump in [samples / "M256_raw_dump_20260512-225235.bin"]:
-        frame = np.fromfile(dump, dtype=np.uint8).reshape(1, -1)
-        csv = dump.with_name(dump.name.replace("raw_dump", "matrix").replace(".bin", ".csv"))
-        expected = np.loadtxt(csv, delimiter=",")
-        diff = np.abs(frame_to_celsius(frame) - expected).max()
-        assert diff <= 0.006, f"{dump.name}: max diff {diff}"
-        print(f"OK {dump.name}: max diff {diff:.4f} C")
+def raw_bytes_to_celsius(data):
+    """Parse a RAW_SIZE byte string (as stored in the DB / .bin dumps) to a Celsius matrix."""
+    if len(data) != RAW_SIZE:
+        raise ValueError(f"Raw frame must be {RAW_SIZE} bytes, got {len(data)}")
+    return frame_to_celsius(np.frombuffer(data, dtype=np.uint8).reshape(1, -1))
