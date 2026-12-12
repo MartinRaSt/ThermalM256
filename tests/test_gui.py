@@ -249,3 +249,12 @@ def test_camera_failure_shows_dialog(win, qapp, monkeypatch):
     win.connect_camera()
     _wait_for(lambda: shown, qapp)
     assert "No M256 camera" in shown[0] and win.camera is None
+
+
+def test_toolbar_actions_have_icons(win):
+    from PySide6.QtWidgets import QToolBar
+    tb = win.findChild(QToolBar)
+    acts = [a for a in tb.actions() if not a.isSeparator() and a.text()]
+    assert len(acts) >= 15
+    missing = [a.text() for a in acts if a.icon().isNull()]
+    assert not missing, f"toolbar actions without icon: {missing}"

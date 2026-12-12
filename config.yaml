@@ -56,6 +56,7 @@ view:
   roi_label_pt: 9             # ROI label font size (pt)
   roi_label_color: "#FFFFFF"   # ROI label text color (drawn on a dark background)
   roi_fill_alpha: 40          # ROI fill opacity 0-255
+  toolbar_icon_px: 24         # toolbar icon size (screen px)
 
 roi:
   name_prefix: ROI            # default name prefix of new ROIs

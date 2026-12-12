@@ -3,8 +3,8 @@
 import logging
 from pathlib import Path
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QAction, QActionGroup, QKeySequence
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QAction, QActionGroup, QIcon, QKeySequence
 from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QMainWindow,
                                QMenu, QMessageBox, QProgressDialog, QSpinBox, QSplitter, QTabWidget,
                                QToolBar, QWidget)
@@ -22,6 +22,8 @@ from .help_window import HelpWindow
 from .mail_dialog import MailWorker, SmtpDialog
 from .panels import DisplayPanel, MetadataPanel, RoiTable
 from .thermal_view import ColorbarWidget, ThermalView
+
+ICON_DIR = Path(__file__).resolve().parent / "icons"
 
 log = logging.getLogger("m256app.gui")
 IMPORT_FILTER = "Thermal data (*.csv *.bin *.png *.jpg *.jpeg);;All files (*)"
@@ -102,11 +104,17 @@ class MainWindow(QMainWindow):
         self.browser.deleteRequested.connect(self.delete_images)
         self.browser.exportRequested.connect(self.export_images)
 
-    def _act(self, text, slot, shortcut=None, checkable=False, view_scoped=False):
+    def _act(self, text, slot, shortcut=None, checkable=False, view_scoped=False, icon=None):
         act = QAction(text, self)
+        if icon:
+            path = ICON_DIR / f"{icon}.svg"
+            if not path.is_file():
+                raise FileNotFoundError(f"Missing icon {path}")
+            act.setIcon(QIcon(str(path)))
         if shortcut:
             keys = [shortcut] if isinstance(shortcut, str) else shortcut
             act.setShortcuts([QKeySequence(k) for k in keys])
+            act.setToolTip(f"{text.rstrip('.')} ({act.shortcut().toString(QKeySequence.NativeText)})")
         if view_scoped:   # shortcut active only while the thermal view has focus (keeps text editing intact)
             act.setShortcutContext(Qt.WidgetWithChildrenShortcut)
             self.view.addAction(act)
@@ -115,36 +123,36 @@ class MainWindow(QMainWindow):
         return act
 
     def _build_actions(self):
-        self.act_import = self._act("Import...", self.import_dialog, "Ctrl+O")
-        self.act_export = self._act("Export / Send...", lambda: self.export_images(None), "Ctrl+E")
-        self.act_save = self._act("Save", self.save, "Ctrl+S")
+        self.act_import = self._act("Import...", self.import_dialog, "Ctrl+O", icon="import")
+        self.act_export = self._act("Export / Send...", lambda: self.export_images(None), "Ctrl+E", icon="export")
+        self.act_save = self._act("Save", self.save, "Ctrl+S", icon="save")
         self.act_quit = self._act("Quit", self.close, "Ctrl+Q")
-        self.act_copy = self._act("Copy ROIs", self.copy_rois, "Ctrl+C", view_scoped=True)
-        self.act_paste = self._act("Paste ROIs", self.paste_rois, "Ctrl+V", view_scoped=True)
-        self.act_delete = self._act("Delete ROIs", self.delete_selected_rois, "Delete", view_scoped=True)
+        self.act_copy = self._act("Copy ROIs", self.copy_rois, "Ctrl+C", view_scoped=True, icon="copy")
+        self.act_paste = self._act("Paste ROIs", self.paste_rois, "Ctrl+V", view_scoped=True, icon="paste")
+        self.act_delete = self._act("Delete ROIs", self.delete_selected_rois, "Delete", view_scoped=True, icon="delete")
         self.act_all = self._act("Select all ROIs", lambda: self.view.select_all(), "Ctrl+A", view_scoped=True)
-        self.act_zin = self._act("Zoom in", lambda: self.view.zoom_in(), ["Ctrl+=", "Ctrl++"])
-        self.act_zout = self._act("Zoom out", lambda: self.view.zoom_out(), "Ctrl+-")
-        self.act_fit = self._act("Fit to window", lambda: self.view.fit(), "Ctrl+0")
-        self.act_1to1 = self._act("Zoom 1:1", lambda: self.view.one_to_one(), "Ctrl+1")
+        self.act_zin = self._act("Zoom in", lambda: self.view.zoom_in(), ["Ctrl+=", "Ctrl++"], icon="zoom_in")
+        self.act_zout = self._act("Zoom out", lambda: self.view.zoom_out(), "Ctrl+-", icon="zoom_out")
+        self.act_fit = self._act("Fit to window", lambda: self.view.fit(), "Ctrl+0", icon="fit")
+        self.act_1to1 = self._act("Zoom 1:1", lambda: self.view.one_to_one(), "Ctrl+1", icon="one_to_one")
         self.tool_group = QActionGroup(self)
         self.tool_actions = {}
         for tool, text, key in (("select", "Select / Edit", "V"), ("pan", "Pan (hand)", "H"),
                                 ("rect", "Rectangle", "R"), ("polygon", "Polygon", "P")):
             act = self._act(text, lambda _=False, t=tool: self.view.set_tool(t), key, checkable=True,
-                            view_scoped=True)
+                            view_scoped=True, icon=tool)
             self.tool_group.addAction(act)
             self.tool_actions[tool] = act
         self.tool_actions["select"].setChecked(True)
-        self.act_connect = self._act("Connect camera", self.toggle_camera, "Ctrl+K")
-        self.act_freeze = self._act("Freeze", lambda: None, "F", checkable=True, view_scoped=True)
-        self.act_capture = self._act("Capture to DB", self.save, "Ctrl+Return")
+        self.act_connect = self._act("Connect camera", self.toggle_camera, "Ctrl+K", icon="camera")
+        self.act_freeze = self._act("Freeze", lambda: None, "F", checkable=True, view_scoped=True, icon="freeze")
+        self.act_capture = self._act("Capture to DB", self.save, "Ctrl+Return", icon="capture")
         self.act_backup = self._act("Backup...", self.backup_database)
         self.act_restore = self._act("Restore from backup...", self.restore_database)
         self.act_open_db = self._act("Open database...", self.open_database)
         self.act_new_db = self._act("New database...", self.new_database)
         self.act_db_info = self._act("Database info...", self.show_db_info)
-        self.act_help = self._act("User guide", self.show_help, "F1")
+        self.act_help = self._act("User guide", self.show_help, "F1", icon="help")
         self.act_shortcuts = self._act("Keyboard shortcuts", self.show_shortcuts)
         self.act_about = self._act("About", self.show_about)
 
@@ -181,7 +189,13 @@ class MainWindow(QMainWindow):
     def _build_toolbar(self):
         tb = QToolBar("Main")
         tb.setMovable(False)
+        size = self.cfg["view"]["toolbar_icon_px"]
+        tb.setIconSize(QSize(size, size))
+        tb.setToolButtonStyle(Qt.ToolButtonIconOnly)   # text stays in tooltips and menus
         self.addToolBar(tb)
+        for act in (self.act_import, self.act_export, self.act_save):
+            tb.addAction(act)
+        tb.addSeparator()
         for act in self.tool_actions.values():
             tb.addAction(act)
         tb.addSeparator()
@@ -195,6 +209,9 @@ class MainWindow(QMainWindow):
         tb.addWidget(self.spin_index)
         for act in (self.act_connect, self.act_freeze, self.act_capture):
             tb.addAction(act)
+        tb.addSeparator()
+        for act in (self.act_copy, self.act_paste, self.act_delete, None, self.act_help):
+            tb.addSeparator() if act is None else tb.addAction(act)
 
     # ------------------------------------------------------------ helpers
     def _error(self, title, exc):
